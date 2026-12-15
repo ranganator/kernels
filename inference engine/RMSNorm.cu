@@ -37,7 +37,7 @@ if(lane == 0){
         sum = lane < THREADS / 32
             ? warp_sums[lane] : 0.0f;
 
-        sum = warp_reduce(sum);
+        sum = warp_reduce(sum); 
     }
 
     return sum;
