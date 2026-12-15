@@ -1,6 +1,10 @@
 #include <cuda_runtime.h>
 #include <cooperative_groups.h>
 
+#include <vector>
+#include <algorithm>
+#include <cstdlib>
+
 namespace cg = cooperative_groups;
 
 constexpr int THREADS = 256;
@@ -34,7 +38,7 @@ __device__ float block_reduce(float maxi)
     maxi = warp_reduce(maxi);
     if (lane == 0)
     {
-        warpMax[blockIdx.x] = maxi;
+        warpMax[warp] = maxi;
     }
     __syncthreads();
 
@@ -103,16 +107,18 @@ __global__ void hybrid_softmax(float *input, float *output, int N)
 
     maxi = block_reduce(maxi);
 
+    __shared__ float sharedMax;
+
     if (threadIdx.x == 0)
     {
-
-        warpMax[0] = maxi;
+        sharedMax = maxi;
     }
 
     __syncthreads();
-    val = __expf(val - warpMax[0]);
 
-    total_d = block_reduce_sum(val); // reusing the warpmax array here in block_reduce_sum function cuz we dont need it anymore
+    val = idx < N ? __expf(val - sharedMax) : 0.0f;
+
+    total_d = block_reduce_sum(val);
 
     if (threadIdx.x == 0)
     {
@@ -176,4 +182,41 @@ __global__ void hybrid_softmax(float *input, float *output, int N)
     {
         output[idx] = val * correction;
     }
+}
+
+int main()
+{
+    int device, numSMs, blocksPerSM;
+
+    cudaGetDevice(&device);
+    cudaDeviceGetAttribute(&numSMs, cudaDevAttrMultiProcessorCount, device);
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocksPerSM, hybrid_softmax, THREADS, 0);
+
+    int blocks = std::min(numSMs * blocksPerSM, MAX_BLOCKS);
+    int N = blocks * THREADS;
+
+    std::vector<float> input(N);
+
+    for (int i = 0; i < N; i++)
+    {
+        input[i] = static_cast<float>(rand()) / RAND_MAX;
+    }
+
+    float *d_input, *d_output;
+
+    cudaMalloc(&d_input, N * sizeof(float));
+    cudaMalloc(&d_output, N * sizeof(float));
+
+    cudaMemcpy(d_input, input.data(), N * sizeof(float), cudaMemcpyHostToDevice);
+
+    void* args[] = {&d_input, &d_output, &N};
+
+    cudaLaunchCooperativeKernel((void*)hybrid_softmax, dim3(blocks), dim3(THREADS), args, 0, nullptr);
+
+    cudaDeviceSynchronize();
+
+    cudaFree(d_input);
+    cudaFree(d_output);
+
+    return 0;
 }
